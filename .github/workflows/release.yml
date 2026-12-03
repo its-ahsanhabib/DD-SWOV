@@ -1,0 +1,132 @@
+# Build installers and publish a GitHub Release when a version tag is pushed:
+#   1. set "version" in package.json (e.g. 0.1.0) and commit
+#   2. git tag v0.1.0 && git push origin v0.1.0
+# Tags with a suffix (v0.2.0-rc.1) are published as pre-releases.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build, e.g. v0.1.0
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Tag matches package.json version
+        run: |
+          pkg="v$(node -p "require('./package.json').version")"
+          if [ "$pkg" != "$TAG" ]; then
+            echo "::error::Tag $TAG does not match package.json version $pkg"
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  package:
+    name: Package (${{ matrix.name }})
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+            target: --win
+          - name: linux
+            os: ubuntu-latest
+            target: --linux
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Package installers
+        # Unsigned builds; publishing is done by the release job below.
+        run: npx electron-builder --config electron/electron-builder.yml ${{ matrix.target }} --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            release/*.exe
+            release/*.AppImage
+            release/*.deb
+
+  release:
+    name: Publish GitHub Release
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Add firmware header and checksums
+        run: |
+          cp firmware/swo_trace.h dist-release/
+          cd dist-release
+          sha256sum * > SHA256SUMS.txt
+          ls -l
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: STM32 SWO Viewer ${{ env.TAG }}
+          prerelease: ${{ contains(env.TAG, '-') }}
+          generate_release_notes: true
+          body: |
+            Interactive STM32 SWO / ITM / DWT trace viewer, as a desktop app (Windows, Linux).
+
+            **Downloads**
+            - Windows: `*-setup.exe` (installer) or `*-portable.exe` (no install)
+            - Linux: `*.AppImage` (any distribution) or `*.deb` (Debian/Ubuntu)
+            - `swo_trace.h`: lossless ITM output and ISR markers for your firmware (see README › Lossless capture)
+            - `SHA256SUMS.txt`: checksums
+
+            The installers are not code-signed, so Windows SmartScreen may warn on first launch.
+          files: dist-release/*
+          fail_on_unmatched_files: true

@@ -1,0 +1,75 @@
+# Typecheck, test and build on every push and pull request.
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build web UI
+        run: npm run build:web
+
+      - name: Build Electron bundles
+        run: npm run build:electron
+
+      - name: Mock server smoke test
+        if: runner.os == 'Linux'
+        run: npx tsx tools/mock-swo-server.ts --write-elf "$RUNNER_TEMP/mock.elf" --no-serve && test -s "$RUNNER_TEMP/mock.elf"
+
+  firmware:
+    name: Firmware header compiles (arm-none-eabi)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Arm GNU toolchain
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi
+
+      - name: Build hardware test firmware (uses firmware/swo_trace.h)
+        working-directory: hw-test/fw
+        run: >
+          arm-none-eabi-gcc -mcpu=cortex-m7 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard -O1 -g
+          -Wall -Wno-override-init -ffunction-sections -fdata-sections -nostartfiles
+          --specs=nano.specs --specs=nosys.specs -T stm32f722.ld -Wl,--gc-sections
+          startup.c main.c -lm -o fw.elf
+          && arm-none-eabi-size fw.elf
+
+      - name: Header compiles for Cortex-M3 and M4 too
+        run: |
+          printf '#include "swo_trace.h"\nvoid f(void){ swo_puts(0,"x"); SWO_ISR_ENTER(); SWO_ISR_EXIT(); }\n' > "$RUNNER_TEMP/t.c"
+          for cpu in cortex-m3 cortex-m4 cortex-m7; do
+            arm-none-eabi-gcc -mcpu=$cpu -mthumb -Wall -Werror -O2 -Ifirmware -c "$RUNNER_TEMP/t.c" -o "$RUNNER_TEMP/t-$cpu.o"
+          done
