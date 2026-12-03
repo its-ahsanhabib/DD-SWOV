@@ -1,0 +1,51 @@
+# electron-builder config: npm run dist (or dist:linux / dist:win)
+appId: io.github.stm32swoviewer.app
+productName: STM32 SWO Viewer
+copyright: Copyright © 2026 STM32 SWO Viewer Contributors
+artifactName: stm32-swo-viewer-${version}-${os}-${arch}.${ext}
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+  - "!**/*.map"
+
+asar: true
+# Worker threads load their script with Node's own loader, which cannot read from app.asar.
+asarUnpack:
+  - dist-electron/engineWorker.cjs
+
+linux:
+  target:
+    - AppImage
+    - deb
+  category: Development
+  synopsis: STM32 SWO / ITM / DWT trace viewer
+  maintainer: STM32 SWO Viewer Contributors <maintainers@stm32-swo-viewer.invalid>
+
+deb:
+  depends:
+    - libgtk-3-0
+    - libnss3
+    - libxss1
+    - libxtst6
+    - libatspi2.0-0
+    - libuuid1
+
+win:
+  target:
+    - nsis
+    - portable
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  artifactName: stm32-swo-viewer-${version}-setup.${ext}
+
+portable:
+  artifactName: stm32-swo-viewer-${version}-portable.${ext}
